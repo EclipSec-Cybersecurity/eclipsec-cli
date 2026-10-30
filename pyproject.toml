@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "eclipsec-cli"
+version = "0.1.0"
+description = "EclipSec CTF command-line client: authenticate, list and run challenges locally."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+dependencies = [
+    "click>=8.1",
+    "requests>=2.31",
+    "PyYAML>=6.0",
+]
+
+[project.scripts]
+eclipsec = "eclipsec_cli.cli:main"
+
+[tool.setuptools]
+packages = ["eclipsec_cli"]
