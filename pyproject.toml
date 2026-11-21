@@ -15,8 +15,26 @@ dependencies = [
     "PyYAML>=6.0",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pyrefly>=1.0",
+]
+
 [project.scripts]
 eclipsec = "eclipsec_cli.cli:main"
 
 [tool.setuptools]
 packages = ["eclipsec_cli"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.pyrefly]
+project-includes = ["eclipsec_cli", "tests"]
+project-excludes = [".venv", "**/__pycache__"]
+search-path = ["."]
+
+[tool.pyrefly.errors]
+untyped-import = false

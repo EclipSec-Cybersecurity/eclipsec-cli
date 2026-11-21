@@ -1,20 +1,13 @@
-"""Configuration and credential storage for the EclipSec CLI.
-
-- Config (API URL) lives in ~/.config/eclipsec/config.json (XDG-aware).
-- Credentials (JWT token) live in ~/.config/eclipsec/credentials.json, 0600.
-- Downloaded challenges live in ~/.local/share/eclipsec/challenges/<slug>/.
-Every path can be overridden with environment variables so the CLI is testable
-and never hardcodes secrets.
-"""
+"""Configuration and credential storage for the EclipSec CLI."""
 
 import json
 import os
 import stat
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Optional
+from urllib.parse import urlparse
 
-# Default backend (EclipSec API on Railway). Override with ECLIPSEC_API_URL.
-DEFAULT_API_URL = "https://academiahackingucncqbo-production-23e2.up.railway.app"
+DEFAULT_API_URL = "http://localhost:8000"
 
 
 def _xdg(env_var: str, default_subpath: str) -> Path:
@@ -39,9 +32,9 @@ def data_dir() -> Path:
 
 
 def challenges_dir() -> Path:
-    d = data_dir() / "challenges"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    directory = data_dir() / "challenges"
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
 
 
 def _config_file() -> Path:
@@ -52,35 +45,58 @@ def _credentials_file() -> Path:
     return config_dir() / "credentials.json"
 
 
-def _read_json(path: Path) -> dict:
+def validate_api_url(url: str) -> str:
+    """Validate that the configured backend URL uses http(s) without embedded credentials."""
+    cleaned = (url or "").strip()
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("API URL must start with http:// or https:// and include a valid host.")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("API URL must not contain embedded username or password.")
+    return cleaned.rstrip("/")
+
+
+def _read_json(path: Path) -> Dict[str, Any]:
     try:
-        return json.loads(path.read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+        return parsed if isinstance(parsed, dict) else {}
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
         return {}
 
 
-def _write_json(path: Path, data: dict, secret: bool = False) -> None:
+def _write_json(path: Path, data: Dict[str, Any], secret: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2))
     if secret:
         try:
-            path.chmod(stat.S_IRUSR | stat.S_IWUSR)  # 0600
+            path.parent.chmod(stat.S_IRWXU)
         except OSError:
             pass
+
+    tmp_path = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    if secret:
+        try:
+            tmp_path.chmod(stat.S_IRUSR | stat.S_IWUSR)
+        except OSError:
+            pass
+    os.replace(tmp_path, path)
 
 
 def get_api_url() -> str:
     env = os.environ.get("ECLIPSEC_API_URL")
     if env:
-        return env.rstrip("/")
+        return validate_api_url(env)
     cfg = _read_json(_config_file())
-    return str(cfg.get("api_url", DEFAULT_API_URL)).rstrip("/")
+    raw_url = str(cfg.get("api_url") or DEFAULT_API_URL)
+    return validate_api_url(raw_url)
 
 
-def set_api_url(url: str) -> None:
+def set_api_url(url: str) -> str:
+    clean_url = validate_api_url(url)
     cfg = _read_json(_config_file())
-    cfg["api_url"] = url.rstrip("/")
+    cfg["api_url"] = clean_url
     _write_json(_config_file(), cfg)
+    return clean_url
 
 
 def save_credentials(token: str, username: Optional[str]) -> None:
@@ -91,11 +107,13 @@ def get_token() -> Optional[str]:
     env = os.environ.get("ECLIPSEC_TOKEN")
     if env:
         return env
-    return _read_json(_credentials_file()).get("token")
+    token = _read_json(_credentials_file()).get("token")
+    return token if isinstance(token, str) and token else None
 
 
 def get_username() -> Optional[str]:
-    return _read_json(_credentials_file()).get("username")
+    username = _read_json(_credentials_file()).get("username")
+    return username if isinstance(username, str) and username else None
 
 
 def clear_credentials() -> None:

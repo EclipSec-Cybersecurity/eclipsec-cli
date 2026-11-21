@@ -1,30 +1,35 @@
-"""EclipSec CTF CLI entrypoint.
-
-Commands:
-  eclipsec auth login / whoami / logout
-  eclipsec config set-url <url> / show
-  eclipsec challenge list [--category] [--difficulty]
-  eclipsec challenge info <id|slug>
-  eclipsec challenge start <id|slug>
-  eclipsec challenge stop <id|slug>
-  eclipsec challenge submit <id|slug> <FLAG>
-"""
+"""EclipSec CTF CLI entrypoint."""
 
 import sys
-from pathlib import Path
+from typing import Optional
 
 import click
 
-from . import __version__, config
+from . import __version__, api, config, runner
 from .api import ApiError, AuthError
-from . import api
 from .download import DownloadError, download_challenge
-from .runner import DockerError, down, read_manifest, target_port, up
+from .runner import DockerError
+
+
+def _ok(message: str) -> None:
+    click.secho(f"[OK] {message}", fg="green")
+
+
+def _warn(message: str) -> None:
+    click.secho(f"[WARN] {message}", fg="yellow")
 
 
 def _die(message: str) -> None:
-    click.secho(f"✗ {message}", fg="red", err=True)
+    click.secho(f"[ERROR] {message}", fg="red", err=True)
     sys.exit(1)
+
+
+def _resolve_target_url(target_url: str) -> str:
+    if target_url.startswith(("http://", "https://")):
+        return target_url
+    if target_url.startswith("/"):
+        return f"{config.get_api_url()}{target_url}"
+    return target_url
 
 
 @click.group(help="EclipSec CTF command-line client.")
@@ -33,7 +38,6 @@ def main() -> None:
     pass
 
 
-# ── config ────────────────────────────────────────────────────────────────
 @main.group(name="config", help="Manage CLI configuration.")
 def config_cmd() -> None:
     pass
@@ -41,23 +45,46 @@ def config_cmd() -> None:
 
 @config_cmd.command("show", help="Show the current configuration.")
 def config_show() -> None:
-    click.echo(f"API URL : {config.get_api_url()}")
+    try:
+        current_url = config.get_api_url()
+    except ValueError as exc:
+        _die(str(exc))
+        return
+    click.echo(f"API URL     : {current_url}")
     click.echo(f"Logged in as: {config.get_username() or '(not logged in)'}")
-    click.echo(f"Config dir : {config.config_dir()}")
-    click.echo(f"Data dir   : {config.data_dir()}")
+    click.echo(f"Config dir  : {config.config_dir()}")
+    click.echo(f"Data dir    : {config.data_dir()}")
 
 
 @config_cmd.command("set-url", help="Set the backend API URL.")
 @click.argument("url")
 def config_set_url(url: str) -> None:
-    config.set_api_url(url)
-    click.secho(f"✓ API URL set to {config.get_api_url()}", fg="green")
+    try:
+        clean_url = config.set_api_url(url)
+    except ValueError as exc:
+        _die(str(exc))
+        return
+    _ok(f"API URL set to {clean_url}")
 
 
-# ── auth ──────────────────────────────────────────────────────────────────
 @main.group(help="Authenticate against the EclipSec backend.")
 def auth() -> None:
     pass
+
+
+@auth.command("register", help="Create a new player account.")
+@click.option("-u", "--username", prompt="Username", help="Handle (3-50 alphanumeric chars).")
+@click.option("-e", "--email", prompt="Email", help="Player email.")
+@click.option("-p", "--password", prompt=True, hide_input=True, confirmation_prompt=True, help="Password.")
+@click.option("-n", "--nationality", default="CL", show_default=True, help="Country ISO code.")
+def auth_register(username: str, email: str, password: str, nationality: str) -> None:
+    try:
+        profile = api.register(username=username, email=email, password=password, nationality=nationality)
+    except ApiError as exc:
+        _die(str(exc))
+        return
+    created_name = profile.get("username", username)
+    _ok(f"Registered user {created_name}. Run `eclipsec auth login` to start a session.")
 
 
 @auth.command("login", help="Log in and store a session token.")
@@ -66,38 +93,45 @@ def auth() -> None:
 def auth_login(username: str, password: str) -> None:
     try:
         result = api.login(username, password)
-    except ApiError as e:
-        _die(str(e))
+    except ApiError as exc:
+        _die(str(exc))
         return
     token = result.get("access_token")
     if not token:
         _die("Backend did not return an access token.")
         return
     user = result.get("user") or {}
-    config.save_credentials(token, user.get("username", username))
-    click.secho(f"✓ Logged in as {user.get('username', username)}", fg="green")
+    saved_username = user.get("username", username)
+    config.save_credentials(token, saved_username)
+    _ok(f"Logged in as {saved_username}")
 
 
 @auth.command("whoami", help="Show the authenticated user.")
 def auth_whoami() -> None:
     try:
         profile = api.me()
-    except AuthError as e:
-        _die(str(e))
+    except (AuthError, ApiError) as exc:
+        _die(str(exc))
         return
-    except ApiError as e:
-        _die(str(e))
-        return
-    click.echo(f"{profile.get('username')}  (score: {profile.get('score', 0)}, role: {profile.get('role', 'user')})")
+    click.echo(
+        f"{profile.get('username')}  "
+        f"(score: {profile.get('score', 0)}, role: {profile.get('role', 'user')})"
+    )
 
 
-@auth.command("logout", help="Remove the stored session token.")
+@auth.command("logout", help="Revoke backend session and remove local credentials.")
 def auth_logout() -> None:
-    config.clear_credentials()
-    click.secho("✓ Logged out.", fg="green")
+    try:
+        if config.get_token():
+            try:
+                api.logout()
+            except ApiError as exc:
+                _warn(f"Server session revocation skipped: {exc}")
+    finally:
+        config.clear_credentials()
+    _ok("Logged out.")
 
 
-# ── challenge ──────────────────────────────────────────────────────────────
 @main.group(help="Browse and run challenges.")
 def challenge() -> None:
     pass
@@ -106,21 +140,22 @@ def challenge() -> None:
 @challenge.command("list", help="List available challenges.")
 @click.option("--category", default=None, help="Filter by category (e.g. web).")
 @click.option("--difficulty", default=None, help="Filter by difficulty (EASY/MEDIUM/HARD/INSANE).")
-def challenge_list(category, difficulty) -> None:
+def challenge_list(category: Optional[str], difficulty: Optional[str]) -> None:
     try:
         items = api.list_challenges(category=category, difficulty=difficulty)
-    except ApiError as e:
-        _die(str(e))
+    except ApiError as exc:
+        _die(str(exc))
         return
     if not items:
         click.echo("No challenges available.")
         return
     for ch in items:
-        solved = "✓" if ch.get("is_solved") else " "
+        solved = "X" if ch.get("is_solved") else " "
         local = "  [local]" if ch.get("repository") else ""
         click.echo(
-            f"[{solved}] {ch.get('slug'):<16} {ch.get('title'):<32} "
-            f"{ch.get('category'):<10} {ch.get('difficulty'):<8} {ch.get('points')}pts{local}"
+            f"[{solved}] {str(ch.get('slug', '')):<16} {str(ch.get('title', '')):<32} "
+            f"{str(ch.get('category', '')):<10} {str(ch.get('difficulty', '')):<8} "
+            f"{ch.get('points', 0)}pts{local}"
         )
 
 
@@ -129,8 +164,8 @@ def challenge_list(category, difficulty) -> None:
 def challenge_info(challenge_id: str) -> None:
     try:
         ch = api.get_challenge(challenge_id)
-    except ApiError as e:
-        _die(str(e))
+    except ApiError as exc:
+        _die(str(exc))
         return
     click.secho(f"{ch.get('title')} ({ch.get('slug')})", fg="green", bold=True)
     click.echo(f"  Category   : {ch.get('category')}")
@@ -146,7 +181,7 @@ def challenge_info(challenge_id: str) -> None:
         click.echo(f"\n  Source: {ch.get('repository')} / {ch.get('path')}")
         click.echo("  Run locally: eclipsec challenge start " + str(ch.get("slug")))
     elif ch.get("target_url"):
-        click.echo(f"\n  Target: {ch.get('target_url')}")
+        click.echo(f"\n  Target: {_resolve_target_url(str(ch.get('target_url')))}")
 
 
 @challenge.command("start", help="Start a challenge instance and run it locally.")
@@ -155,72 +190,70 @@ def challenge_info(challenge_id: str) -> None:
 def challenge_start(challenge_id: str, no_run: bool) -> None:
     try:
         instance = api.start_instance(challenge_id)
-    except ApiError as e:
-        _die(str(e))
+    except ApiError as exc:
+        _die(str(exc))
         return
 
     ch = instance.get("challenge", {})
-    slug = ch.get("slug") or challenge_id
-    click.secho(f"✓ Instance started (status: {instance.get('status')})", fg="green")
+    slug = str(ch.get("slug") or challenge_id)
+    _ok(f"Instance started (status: {instance.get('status')})")
 
     repository = ch.get("repository")
     path = ch.get("path")
+    target_url = ch.get("target_url")
     if not repository or not path:
-        click.secho(
-            "  This challenge has no downloadable source "
-            f"({ch.get('target_url') or 'no target'}). Nothing to run locally.",
-            fg="yellow",
-        )
+        if target_url:
+            _ok(f"Hosted web challenge ready at: {_resolve_target_url(str(target_url))}")
+        else:
+            _warn("This challenge has neither repository source nor target URL.")
         return
 
     click.echo(f"  Downloading {repository}/{path} ...")
     try:
-        challenge_dir = download_challenge(repository, path, slug)
-    except DownloadError as e:
-        _die(str(e))
+        challenge_dir = download_challenge(str(repository), str(path), slug)
+    except DownloadError as exc:
+        _die(str(exc))
         return
-    click.secho(f"  ✓ Downloaded to {challenge_dir}", fg="green")
+    _ok(f"Downloaded to {challenge_dir}")
 
     if no_run:
-        click.echo(f"  Skipped run. To start it yourself: cd {challenge_dir} && docker compose up --build")
+        click.echo(f"  Skipped run. Start manually: cd {challenge_dir} && docker compose up --build")
         return
 
     click.echo("  Starting Docker container ...")
     try:
-        up(challenge_dir)
-    except DockerError as e:
-        _die(str(e))
+        runner.up(challenge_dir)
+    except DockerError as exc:
+        _die(str(exc))
         return
 
-    port = target_port(challenge_dir)
+    port = runner.target_port(challenge_dir)
     if port:
-        click.secho(f"\n✓ Challenge running at http://localhost:{port}", fg="green", bold=True)
+        _ok(f"Challenge running at http://localhost:{port}")
     else:
-        click.secho("\n✓ Challenge running (see the challenge README for the port).", fg="green")
+        _ok("Challenge running (see the challenge README for the port).")
     click.echo(f"  Stop it with: eclipsec challenge stop {slug}")
 
 
 @challenge.command("stop", help="Stop a challenge instance and its local container.")
 @click.argument("challenge_id")
 def challenge_stop(challenge_id: str) -> None:
-    # Resolve the slug so we know which local directory to tear down.
     slug = challenge_id
     try:
         instance = api.stop_instance(challenge_id)
-        slug = instance.get("challenge", {}).get("slug", challenge_id)
-        click.secho(f"✓ Instance stopped (status: {instance.get('status')})", fg="green")
-    except ApiError as e:
-        # Even if the backend has no running instance, still try to tear down locally.
-        click.secho(f"  Backend: {e}", fg="yellow")
+        slug = str(instance.get("challenge", {}).get("slug") or challenge_id)
+        _ok(f"Instance stopped (status: {instance.get('status')})")
+    except ApiError as exc:
+        _warn(f"Backend: {exc}")
 
     challenge_dir = config.challenges_dir() / slug
-    if (challenge_dir / "compose.yaml").exists() or (challenge_dir / "docker-compose.yml").exists():
+    if runner.has_compose_file(challenge_dir):
         click.echo("  Stopping local Docker container ...")
         try:
-            down(challenge_dir)
-            click.secho("✓ Local container stopped.", fg="green")
-        except DockerError as e:
-            _die(str(e))
+            runner.down(challenge_dir)
+            _ok("Local container stopped.")
+        except DockerError as exc:
+            _die(str(exc))
     else:
         click.echo("  No local container found for this challenge.")
 
@@ -231,18 +264,42 @@ def challenge_stop(challenge_id: str) -> None:
 def challenge_submit(challenge_id: str, flag: str) -> None:
     try:
         result = api.submit_flag(challenge_id, flag)
-    except ApiError as e:
-        _die(str(e))
+    except ApiError as exc:
+        _die(str(exc))
         return
     if result.get("is_correct"):
         pts = result.get("points_awarded", 0)
         total = result.get("new_total_score")
         msg = result.get("message", "Correct!")
-        extra = f" — total score: {total}" if pts else ""
-        click.secho(f"✓ {msg}{extra}", fg="green", bold=True)
+        extra = f" (total score: {total})" if pts else ""
+        _ok(f"{msg}{extra}")
     else:
-        click.secho(f"✗ {result.get('message', 'Incorrect flag.')}", fg="red")
+        click.secho(f"[FAIL] {result.get('message', 'Incorrect flag.')}", fg="red")
         sys.exit(2)
+
+
+@main.command("leaderboard", help="Show the global CTF player leaderboard.")
+@click.option("--limit", default=20, show_default=True, type=click.IntRange(1, 500), help="Max rows.")
+def leaderboard_cmd(limit: int) -> None:
+    try:
+        data = api.get_leaderboard(limit=limit)
+    except ApiError as exc:
+        _die(str(exc))
+        return
+
+    entries = data.get("leaderboard") or []
+    total_players = data.get("total_players", len(entries))
+    if not entries:
+        click.echo("No ranked players yet.")
+        return
+
+    click.secho(f"Global Leaderboard ({total_players} players)", fg="green", bold=True)
+    for entry in entries:
+        click.echo(
+            f"#{entry.get('rank', '-'):<4} {str(entry.get('username', '')):<24} "
+            f"[{str(entry.get('nationality', 'CL')):<4}] "
+            f"{entry.get('solves_count', 0):<3} solves  {entry.get('score', 0)} pts"
+        )
 
 
 if __name__ == "__main__":  # pragma: no cover
