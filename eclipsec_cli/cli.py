@@ -259,41 +259,41 @@ def _run_leaderboard(limit: int) -> None:
 
 
 def _prompt_optional(label: str) -> Optional[str]:
-    value = str(click.prompt(label, default="", show_default=False)).strip()
+    value = click.prompt(label, default="", show_default=False).strip()
     return value or None
 
 
 def _build_menu_callbacks() -> Dict[str, Callable[[], None]]:
     return {
         "config_show": _run_config_show,
-        "config_set_url": lambda: _run_config_set_url(str(click.prompt("Backend API URL"))),
+        "config_set_url": lambda: _run_config_set_url(click.prompt("Backend API URL")),
         "auth_register": lambda: _run_auth_register(
-            username=str(click.prompt("Username")),
-            email=str(click.prompt("Email")),
-            password=str(click.prompt("Password", hide_input=True, confirmation_prompt=True)),
-            nationality=str(click.prompt("Nationality", default="CL")),
+            username=click.prompt("Username"),
+            email=click.prompt("Email"),
+            password=click.prompt("Password", hide_input=True, confirmation_prompt=True),
+            nationality=click.prompt("Nationality", default="CL"),
         ),
         "auth_login": lambda: _run_auth_login(
-            username=str(click.prompt("Username or email")),
-            password=str(click.prompt("Password", hide_input=True)),
+            username=click.prompt("Username or email"),
+            password=click.prompt("Password", hide_input=True),
         ),
         "auth_whoami": _run_auth_whoami,
         "challenge_list": lambda: _run_challenge_list(
             category=_prompt_optional("Category filter (blank for all)"),
             difficulty=_prompt_optional("Difficulty filter (blank for all)"),
         ),
-        "challenge_info": lambda: _run_challenge_info(str(click.prompt("Challenge ID or slug"))),
+        "challenge_info": lambda: _run_challenge_info(click.prompt("Challenge ID or slug")),
         "challenge_start": lambda: _run_challenge_start(
-            challenge_id=str(click.prompt("Challenge ID or slug")),
+            challenge_id=click.prompt("Challenge ID or slug"),
             no_run=click.confirm("Download only without running Docker?", default=False),
         ),
         "challenge_submit": lambda: _run_challenge_submit(
-            challenge_id=str(click.prompt("Challenge ID or slug")),
-            flag=str(click.prompt("Flag")),
+            challenge_id=click.prompt("Challenge ID or slug"),
+            flag=click.prompt("Flag"),
         ),
-        "challenge_stop": lambda: _run_challenge_stop(str(click.prompt("Challenge ID or slug"))),
+        "challenge_stop": lambda: _run_challenge_stop(click.prompt("Challenge ID or slug")),
         "leaderboard": lambda: _run_leaderboard(
-            int(click.prompt("Max entries", default=20, type=click.IntRange(1, 500)))
+            click.prompt("Max entries", default=20, type=click.IntRange(1, 500))
         ),
         "auth_logout": _run_auth_logout,
     }
