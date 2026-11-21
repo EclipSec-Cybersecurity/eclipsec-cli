@@ -1,11 +1,11 @@
 """EclipSec CTF CLI entrypoint."""
 
 import sys
-from typing import Optional
+from typing import Callable, Dict, Optional
 
 import click
 
-from . import __version__, api, config, runner
+from . import __version__, api, config, guide, runner
 from .api import ApiError, AuthError
 from .download import DownloadError, download_challenge
 from .runner import DockerError
@@ -19,9 +19,9 @@ def _warn(message: str) -> None:
     click.secho(f"[WARN] {message}", fg="yellow")
 
 
-def _die(message: str) -> None:
+def _die(message: str, code: int = 1) -> None:
     click.secho(f"[ERROR] {message}", fg="red", err=True)
-    sys.exit(1)
+    sys.exit(code)
 
 
 def _resolve_target_url(target_url: str) -> str:
@@ -32,19 +32,7 @@ def _resolve_target_url(target_url: str) -> str:
     return target_url
 
 
-@click.group(help="EclipSec CTF command-line client.")
-@click.version_option(__version__, prog_name="eclipsec")
-def main() -> None:
-    pass
-
-
-@main.group(name="config", help="Manage CLI configuration.")
-def config_cmd() -> None:
-    pass
-
-
-@config_cmd.command("show", help="Show the current configuration.")
-def config_show() -> None:
+def _run_config_show() -> None:
     try:
         current_url = config.get_api_url()
     except ValueError as exc:
@@ -56,9 +44,7 @@ def config_show() -> None:
     click.echo(f"Data dir    : {config.data_dir()}")
 
 
-@config_cmd.command("set-url", help="Set the backend API URL.")
-@click.argument("url")
-def config_set_url(url: str) -> None:
+def _run_config_set_url(url: str) -> None:
     try:
         clean_url = config.set_api_url(url)
     except ValueError as exc:
@@ -67,30 +53,22 @@ def config_set_url(url: str) -> None:
     _ok(f"API URL set to {clean_url}")
 
 
-@main.group(help="Authenticate against the EclipSec backend.")
-def auth() -> None:
-    pass
-
-
-@auth.command("register", help="Create a new player account.")
-@click.option("-u", "--username", prompt="Username", help="Handle (3-50 alphanumeric chars).")
-@click.option("-e", "--email", prompt="Email", help="Player email.")
-@click.option("-p", "--password", prompt=True, hide_input=True, confirmation_prompt=True, help="Password.")
-@click.option("-n", "--nationality", default="CL", show_default=True, help="Country ISO code.")
-def auth_register(username: str, email: str, password: str, nationality: str) -> None:
+def _run_auth_register(username: str, email: str, password: str, nationality: str) -> None:
     try:
-        profile = api.register(username=username, email=email, password=password, nationality=nationality)
+        profile = api.register(
+            username=username,
+            email=email,
+            password=password,
+            nationality=nationality,
+        )
     except ApiError as exc:
         _die(str(exc))
         return
     created_name = profile.get("username", username)
-    _ok(f"Registered user {created_name}. Run `eclipsec auth login` to start a session.")
+    _ok(f"Registered user {created_name}. Run `eclipsec login` to start a session.")
 
 
-@auth.command("login", help="Log in and store a session token.")
-@click.option("-u", "--username", prompt="Username or email", help="Username or email.")
-@click.option("-p", "--password", prompt=True, hide_input=True, help="Password.")
-def auth_login(username: str, password: str) -> None:
+def _run_auth_login(username: str, password: str) -> None:
     try:
         result = api.login(username, password)
     except ApiError as exc:
@@ -101,13 +79,12 @@ def auth_login(username: str, password: str) -> None:
         _die("Backend did not return an access token.")
         return
     user = result.get("user") or {}
-    saved_username = user.get("username", username)
-    config.save_credentials(token, saved_username)
+    saved_username = str(user.get("username") or username)
+    config.save_credentials(str(token), saved_username)
     _ok(f"Logged in as {saved_username}")
 
 
-@auth.command("whoami", help="Show the authenticated user.")
-def auth_whoami() -> None:
+def _run_auth_whoami() -> None:
     try:
         profile = api.me()
     except (AuthError, ApiError) as exc:
@@ -119,8 +96,7 @@ def auth_whoami() -> None:
     )
 
 
-@auth.command("logout", help="Revoke backend session and remove local credentials.")
-def auth_logout() -> None:
+def _run_auth_logout() -> None:
     try:
         if config.get_token():
             try:
@@ -132,15 +108,7 @@ def auth_logout() -> None:
     _ok("Logged out.")
 
 
-@main.group(help="Browse and run challenges.")
-def challenge() -> None:
-    pass
-
-
-@challenge.command("list", help="List available challenges.")
-@click.option("--category", default=None, help="Filter by category (e.g. web).")
-@click.option("--difficulty", default=None, help="Filter by difficulty (EASY/MEDIUM/HARD/INSANE).")
-def challenge_list(category: Optional[str], difficulty: Optional[str]) -> None:
+def _run_challenge_list(category: Optional[str], difficulty: Optional[str]) -> None:
     try:
         items = api.list_challenges(category=category, difficulty=difficulty)
     except ApiError as exc:
@@ -159,9 +127,7 @@ def challenge_list(category: Optional[str], difficulty: Optional[str]) -> None:
         )
 
 
-@challenge.command("info", help="Show challenge details.")
-@click.argument("challenge_id")
-def challenge_info(challenge_id: str) -> None:
+def _run_challenge_info(challenge_id: str) -> None:
     try:
         ch = api.get_challenge(challenge_id)
     except ApiError as exc:
@@ -179,15 +145,12 @@ def challenge_info(challenge_id: str) -> None:
         click.echo(f"\n  Hint: {ch.get('hints')}")
     if ch.get("repository"):
         click.echo(f"\n  Source: {ch.get('repository')} / {ch.get('path')}")
-        click.echo("  Run locally: eclipsec challenge start " + str(ch.get("slug")))
+        click.echo("  Run locally: eclipsec start " + str(ch.get("slug")))
     elif ch.get("target_url"):
         click.echo(f"\n  Target: {_resolve_target_url(str(ch.get('target_url')))}")
 
 
-@challenge.command("start", help="Start a challenge instance and run it locally.")
-@click.argument("challenge_id")
-@click.option("--no-run", is_flag=True, help="Download only; do not run Docker.")
-def challenge_start(challenge_id: str, no_run: bool) -> None:
+def _run_challenge_start(challenge_id: str, no_run: bool) -> None:
     try:
         instance = api.start_instance(challenge_id)
     except ApiError as exc:
@@ -232,12 +195,10 @@ def challenge_start(challenge_id: str, no_run: bool) -> None:
         _ok(f"Challenge running at http://localhost:{port}")
     else:
         _ok("Challenge running (see the challenge README for the port).")
-    click.echo(f"  Stop it with: eclipsec challenge stop {slug}")
+    click.echo(f"  Stop it with: eclipsec stop {slug}")
 
 
-@challenge.command("stop", help="Stop a challenge instance and its local container.")
-@click.argument("challenge_id")
-def challenge_stop(challenge_id: str) -> None:
+def _run_challenge_stop(challenge_id: str) -> None:
     slug = challenge_id
     try:
         instance = api.stop_instance(challenge_id)
@@ -258,10 +219,7 @@ def challenge_stop(challenge_id: str) -> None:
         click.echo("  No local container found for this challenge.")
 
 
-@challenge.command("submit", help="Submit a flag for validation.")
-@click.argument("challenge_id")
-@click.argument("flag")
-def challenge_submit(challenge_id: str, flag: str) -> None:
+def _run_challenge_submit(challenge_id: str, flag: str) -> None:
     try:
         result = api.submit_flag(challenge_id, flag)
     except ApiError as exc:
@@ -270,7 +228,7 @@ def challenge_submit(challenge_id: str, flag: str) -> None:
     if result.get("is_correct"):
         pts = result.get("points_awarded", 0)
         total = result.get("new_total_score")
-        msg = result.get("message", "Correct!")
+        msg = str(result.get("message") or "Correct!")
         extra = f" (total score: {total})" if pts else ""
         _ok(f"{msg}{extra}")
     else:
@@ -278,9 +236,7 @@ def challenge_submit(challenge_id: str, flag: str) -> None:
         sys.exit(2)
 
 
-@main.command("leaderboard", help="Show the global CTF player leaderboard.")
-@click.option("--limit", default=20, show_default=True, type=click.IntRange(1, 500), help="Max rows.")
-def leaderboard_cmd(limit: int) -> None:
+def _run_leaderboard(limit: int) -> None:
     try:
         data = api.get_leaderboard(limit=limit)
     except ApiError as exc:
@@ -300,6 +256,226 @@ def leaderboard_cmd(limit: int) -> None:
             f"[{str(entry.get('nationality', 'CL')):<4}] "
             f"{entry.get('solves_count', 0):<3} solves  {entry.get('score', 0)} pts"
         )
+
+
+def _prompt_optional(label: str) -> Optional[str]:
+    value = str(click.prompt(label, default="", show_default=False)).strip()
+    return value or None
+
+
+def _build_menu_callbacks() -> Dict[str, Callable[[], None]]:
+    return {
+        "config_show": _run_config_show,
+        "config_set_url": lambda: _run_config_set_url(str(click.prompt("Backend API URL"))),
+        "auth_register": lambda: _run_auth_register(
+            username=str(click.prompt("Username")),
+            email=str(click.prompt("Email")),
+            password=str(click.prompt("Password", hide_input=True, confirmation_prompt=True)),
+            nationality=str(click.prompt("Nationality", default="CL")),
+        ),
+        "auth_login": lambda: _run_auth_login(
+            username=str(click.prompt("Username or email")),
+            password=str(click.prompt("Password", hide_input=True)),
+        ),
+        "auth_whoami": _run_auth_whoami,
+        "challenge_list": lambda: _run_challenge_list(
+            category=_prompt_optional("Category filter (blank for all)"),
+            difficulty=_prompt_optional("Difficulty filter (blank for all)"),
+        ),
+        "challenge_info": lambda: _run_challenge_info(str(click.prompt("Challenge ID or slug"))),
+        "challenge_start": lambda: _run_challenge_start(
+            challenge_id=str(click.prompt("Challenge ID or slug")),
+            no_run=click.confirm("Download only without running Docker?", default=False),
+        ),
+        "challenge_submit": lambda: _run_challenge_submit(
+            challenge_id=str(click.prompt("Challenge ID or slug")),
+            flag=str(click.prompt("Flag")),
+        ),
+        "challenge_stop": lambda: _run_challenge_stop(str(click.prompt("Challenge ID or slug"))),
+        "leaderboard": lambda: _run_leaderboard(
+            int(click.prompt("Max entries", default=20, type=click.IntRange(1, 500)))
+        ),
+        "auth_logout": _run_auth_logout,
+    }
+
+
+@click.group(
+    invoke_without_command=True,
+    help="EclipSec CTF command-line client. Run without arguments to view predefined commands.",
+)
+@click.version_option(__version__, prog_name="eclipsec")
+@click.pass_context
+def main(ctx: click.Context) -> None:
+    if ctx.invoked_subcommand is None:
+        click.echo(guide.render_command_catalog())
+
+
+@main.command("commands", help="Show predefined CLI commands and quickstart workflow.")
+@click.option(
+    "--category",
+    default=None,
+    help="Filter commands by category (config, auth, challenge, general).",
+)
+def commands_cmd(category: Optional[str]) -> None:
+    try:
+        click.echo(guide.render_command_catalog(category_filter=category))
+    except ValueError as exc:
+        _die(str(exc))
+
+
+@main.command("menu", help="Open an interactive menu of predefined CTF commands.")
+def menu_cmd() -> None:
+    guide.run_interactive_menu(_build_menu_callbacks())
+
+
+@main.command("completion", help="Generate shell autocompletion script (bash, zsh, powershell).")
+@click.argument("shell")
+def completion_cmd(shell: str) -> None:
+    try:
+        click.echo(guide.generate_shell_completion(shell))
+    except ValueError as exc:
+        _die(str(exc))
+
+
+@main.group(name="config", help="Manage CLI configuration.")
+def config_cmd() -> None:
+    pass
+
+
+@config_cmd.command("show", help="Show the current configuration.")
+def config_show() -> None:
+    _run_config_show()
+
+
+@config_cmd.command("set-url", help="Set the backend API URL.")
+@click.argument("url")
+def config_set_url(url: str) -> None:
+    _run_config_set_url(url)
+
+
+@main.group(help="Authenticate against the EclipSec backend.")
+def auth() -> None:
+    pass
+
+
+@auth.command("register", help="Create a new player account.")
+@click.option("-u", "--username", prompt="Username", help="Handle (3-50 alphanumeric chars).")
+@click.option("-e", "--email", prompt="Email", help="Player email.")
+@click.option("-p", "--password", prompt=True, hide_input=True, confirmation_prompt=True, help="Password.")
+@click.option("-n", "--nationality", default="CL", show_default=True, help="Country ISO code.")
+def auth_register(username: str, email: str, password: str, nationality: str) -> None:
+    _run_auth_register(username=username, email=email, password=password, nationality=nationality)
+
+
+@auth.command("login", help="Log in and store a session token.")
+@click.option("-u", "--username", prompt="Username or email", help="Username or email.")
+@click.option("-p", "--password", prompt=True, hide_input=True, help="Password.")
+def auth_login(username: str, password: str) -> None:
+    _run_auth_login(username=username, password=password)
+
+
+@auth.command("whoami", help="Show the authenticated user.")
+def auth_whoami() -> None:
+    _run_auth_whoami()
+
+
+@auth.command("logout", help="Revoke backend session and remove local credentials.")
+def auth_logout() -> None:
+    _run_auth_logout()
+
+
+@main.group(help="Browse and run challenges.")
+def challenge() -> None:
+    pass
+
+
+@challenge.command("list", help="List available challenges.")
+@click.option("--category", default=None, help="Filter by category (e.g. web).")
+@click.option("--difficulty", default=None, help="Filter by difficulty (EASY/MEDIUM/HARD/INSANE).")
+def challenge_list(category: Optional[str], difficulty: Optional[str]) -> None:
+    _run_challenge_list(category=category, difficulty=difficulty)
+
+
+@challenge.command("info", help="Show challenge details.")
+@click.argument("challenge_id")
+def challenge_info(challenge_id: str) -> None:
+    _run_challenge_info(challenge_id)
+
+
+@challenge.command("start", help="Start a challenge instance and run it locally.")
+@click.argument("challenge_id")
+@click.option("--no-run", is_flag=True, help="Download only; do not run Docker.")
+def challenge_start(challenge_id: str, no_run: bool) -> None:
+    _run_challenge_start(challenge_id, no_run=no_run)
+
+
+@challenge.command("stop", help="Stop a challenge instance and its local container.")
+@click.argument("challenge_id")
+def challenge_stop(challenge_id: str) -> None:
+    _run_challenge_stop(challenge_id)
+
+
+@challenge.command("submit", help="Submit a flag for validation.")
+@click.argument("challenge_id")
+@click.argument("flag")
+def challenge_submit(challenge_id: str, flag: str) -> None:
+    _run_challenge_submit(challenge_id, flag)
+
+
+@main.command("leaderboard", help="Show the global CTF player leaderboard.")
+@click.option("--limit", default=20, show_default=True, type=click.IntRange(1, 500), help="Max rows.")
+def leaderboard_cmd(limit: int) -> None:
+    _run_leaderboard(limit)
+
+
+@main.command("login", help="Shortcut for `eclipsec auth login`.")
+@click.option("-u", "--username", prompt="Username or email", help="Username or email.")
+@click.option("-p", "--password", prompt=True, hide_input=True, help="Password.")
+def shortcut_login(username: str, password: str) -> None:
+    _run_auth_login(username=username, password=password)
+
+
+@main.command("logout", help="Shortcut for `eclipsec auth logout`.")
+def shortcut_logout() -> None:
+    _run_auth_logout()
+
+
+@main.command("whoami", help="Shortcut for `eclipsec auth whoami`.")
+def shortcut_whoami() -> None:
+    _run_auth_whoami()
+
+
+@main.command("list", help="Shortcut for `eclipsec challenge list`.")
+@click.option("--category", default=None, help="Filter by category (e.g. web).")
+@click.option("--difficulty", default=None, help="Filter by difficulty (EASY/MEDIUM/HARD/INSANE).")
+def shortcut_list(category: Optional[str], difficulty: Optional[str]) -> None:
+    _run_challenge_list(category=category, difficulty=difficulty)
+
+
+@main.command("info", help="Shortcut for `eclipsec challenge info`.")
+@click.argument("challenge_id")
+def shortcut_info(challenge_id: str) -> None:
+    _run_challenge_info(challenge_id)
+
+
+@main.command("start", help="Shortcut for `eclipsec challenge start`.")
+@click.argument("challenge_id")
+@click.option("--no-run", is_flag=True, help="Download only; do not run Docker.")
+def shortcut_start(challenge_id: str, no_run: bool) -> None:
+    _run_challenge_start(challenge_id, no_run=no_run)
+
+
+@main.command("stop", help="Shortcut for `eclipsec challenge stop`.")
+@click.argument("challenge_id")
+def shortcut_stop(challenge_id: str) -> None:
+    _run_challenge_stop(challenge_id)
+
+
+@main.command("submit", help="Shortcut for `eclipsec challenge submit`.")
+@click.argument("challenge_id")
+@click.argument("flag")
+def shortcut_submit(challenge_id: str, flag: str) -> None:
+    _run_challenge_submit(challenge_id, flag)
 
 
 if __name__ == "__main__":  # pragma: no cover
