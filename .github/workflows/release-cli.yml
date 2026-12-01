@@ -1,0 +1,100 @@
+name: Release EclipSec CLI
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install package and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e . pyinstaller
+
+      - name: Build Windows executable
+        shell: pwsh
+        run: |
+          python installers/build_exe.py
+          Copy-Item dist/eclipsec.exe dist/eclipsec-windows-x64.exe
+
+      - name: Smoke test Windows executable
+        shell: pwsh
+        run: |
+          ./dist/eclipsec-windows-x64.exe --version
+          ./dist/eclipsec-windows-x64.exe --help
+
+      - name: Upload Windows binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: eclipsec-windows-x64.exe
+          path: dist/eclipsec-windows-x64.exe
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install package and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e . pyinstaller
+
+      - name: Build Linux executable
+        run: |
+          python installers/build_exe.py
+          cp dist/eclipsec dist/eclipsec-linux-x64
+          chmod +x dist/eclipsec-linux-x64
+
+      - name: Smoke test Linux executable
+        run: |
+          ./dist/eclipsec-linux-x64 --version
+          ./dist/eclipsec-linux-x64 --help
+
+      - name: Upload Linux binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: eclipsec-linux-x64
+          path: dist/eclipsec-linux-x64
+
+  publish-release-assets:
+    needs: [build-windows, build-linux]
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Attach binaries and installers to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/eclipsec-windows-x64.exe
+            artifacts/eclipsec-linux-x64
+            installers/install-eclipsec-cli.bat
+            installers/install-eclipsec-cli.sh

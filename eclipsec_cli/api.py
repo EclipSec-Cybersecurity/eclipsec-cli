@@ -55,10 +55,21 @@ def _handle(resp: requests.Response) -> Any:
 
 
 def login(username_or_email: str, password: str) -> Dict[str, Any]:
-    """POST /api/v1/auth/login -> {access_token, token_type, user}."""
+    """POST /api/v1/auth/login -> {access_token, token_type, user} or {mfa_required, mfa_token}."""
     resp = requests.post(
         _url("/api/v1/auth/login"),
         json={"username_or_email": username_or_email, "password": password},
+        headers=_headers(),
+        timeout=30,
+    )
+    return _handle(resp)
+
+
+def verify_mfa(mfa_token: str, code: str) -> Dict[str, Any]:
+    """POST /api/v1/auth/mfa/verify -> {access_token, token_type, user}."""
+    resp = requests.post(
+        _url("/api/v1/auth/mfa/verify"),
+        json={"mfa_token": mfa_token, "code": code},
         headers=_headers(),
         timeout=30,
     )
