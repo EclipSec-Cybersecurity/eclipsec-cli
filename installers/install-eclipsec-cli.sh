@@ -8,6 +8,8 @@ REPO_ZIP_URL="https://github.com/EclipSec-Cybersecurity/eclipsec-cli/archive/ref
 VENV_DIR="${HOME}/.local/share/eclipsec/cli-venv"
 BIN_DIR="${HOME}/.local/bin"
 WRAPPER="${BIN_DIR}/eclipsec"
+# Optional Base64-encoded eclipsec-link.json injected automatically by eclipsec.cl when logged in
+ECLIPSEC_LINK_B64=""
 
 # 1. Check Python 3.9+
 if ! command -v python3 >/dev/null 2>&1; then
@@ -70,16 +72,26 @@ case ":${PATH}:" in
         ;;
 esac
 
-# 6. Auto-link if ~/Downloads/eclipsec-link*.json or ~/Descargas/eclipsec-link*.json exists
-shopt -s nullglob
-link_matches=("${HOME}/Downloads"/eclipsec-link*.json "${HOME}/Descargas"/eclipsec-link*.json)
-shopt -u nullglob
-
-if [ ${#link_matches[@]} -gt 0 ]; then
-    echo "[INFO] Found link file in Downloads/Descargas. Linking account ..."
-    "${WRAPPER}" auth link
+# 6. Auto-link embedded account credentials (or fallback to ~/Downloads/eclipsec-link*.json)
+if [ -n "${ECLIPSEC_LINK_B64}" ]; then
+    echo "[INFO] Authenticating EclipSec CLI with embedded account credentials ..."
+    TMP_LINK="$(mktemp "${TMPDIR:-/tmp}/eclipsec-link-XXXXXX.json")"
+    chmod 600 "${TMP_LINK}"
+    trap 'rm -f "${TMP_LINK}"' EXIT
+    TMP_LINK="${TMP_LINK}" ECLIPSEC_LINK_B64="${ECLIPSEC_LINK_B64}" "${VENV_DIR}/bin/python" -c "import base64, os, pathlib; pathlib.Path(os.environ['TMP_LINK']).write_bytes(base64.b64decode(os.environ['ECLIPSEC_LINK_B64']))"
+    "${WRAPPER}" auth link "${TMP_LINK}"
+    rm -f "${TMP_LINK}"
 else
-    echo "[INFO] Run 'eclipsec auth login' or 'eclipsec auth link' to authenticate."
+    shopt -s nullglob
+    link_matches=("${HOME}/Downloads"/eclipsec-link*.json "${HOME}/Descargas"/eclipsec-link*.json)
+    shopt -u nullglob
+
+    if [ ${#link_matches[@]} -gt 0 ]; then
+        echo "[INFO] Found link file in Downloads/Descargas. Linking account ..."
+        "${WRAPPER}" auth link
+    else
+        echo "[INFO] Run 'eclipsec auth login' or 'eclipsec auth link' to authenticate."
+    fi
 fi
 
 echo "=== Installation complete ==="

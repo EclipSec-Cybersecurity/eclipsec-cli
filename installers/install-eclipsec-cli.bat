@@ -9,6 +9,8 @@ set "BASE_DIR=%LOCALAPPDATA%\EclipSec"
 set "VENV_DIR=%BASE_DIR%\cli-venv"
 set "BIN_DIR=%BASE_DIR%\bin"
 set "WRAPPER_BAT=%BIN_DIR%\eclipsec.bat"
+REM Optional Base64-encoded eclipsec-link.json injected automatically by eclipsec.cl when logged in
+set "ECLIPSEC_LINK_B64="
 
 REM 1. Locate Python 3.9+
 set "PY_CMD="
@@ -103,13 +105,25 @@ set "PATH=%BIN_DIR%;%PATH%"
 
 echo [OK] Installed eclipsec to "%WRAPPER_BAT%".
 
-REM 7. Auto-link if %USERPROFILE%\Downloads\eclipsec-link*.json exists
-dir /b "%USERPROFILE%\Downloads\eclipsec-link*.json" >nul 2>nul
-if %errorlevel%==0 (
-    echo [INFO] Found link file in Downloads. Linking account ...
-    "%ECLIPSEC_EXE%" auth link
+REM 7. Auto-link embedded account credentials (or fallback to %USERPROFILE%\Downloads\eclipsec-link*.json)
+if defined ECLIPSEC_LINK_B64 (
+    echo [INFO] Authenticating EclipSec CLI with embedded account credentials ...
+    set "TMP_LINK=%TEMP%\eclipsec-link-%RANDOM%-%RANDOM%.json"
+    "%VENV_PY%" -c "import base64, os, pathlib; pathlib.Path(os.environ['TMP_LINK']).write_bytes(base64.b64decode(os.environ['ECLIPSEC_LINK_B64']))"
+    if errorlevel 1 (
+        echo [WARN] Could not decode embedded link payload. Run "eclipsec auth login" manually.
+    ) else (
+        "%ECLIPSEC_EXE%" auth link "!TMP_LINK!"
+    )
+    if exist "!TMP_LINK!" del /f /q "!TMP_LINK!" >nul 2>nul
 ) else (
-    echo [INFO] Run "eclipsec auth login" or "eclipsec auth link" to authenticate.
+    dir /b "%USERPROFILE%\Downloads\eclipsec-link*.json" >nul 2>nul
+    if %errorlevel%==0 (
+        echo [INFO] Found link file in Downloads. Linking account ...
+        "%ECLIPSEC_EXE%" auth link
+    ) else (
+        echo [INFO] Run "eclipsec auth login" or "eclipsec auth link" to authenticate.
+    )
 )
 
 echo === Done! Open a new terminal if "eclipsec" is not immediately recognized. ===
